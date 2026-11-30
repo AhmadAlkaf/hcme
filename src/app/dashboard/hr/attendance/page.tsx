@@ -9,6 +9,7 @@ import {
   createAttendanceServerAction, 
   updateAttendanceServerAction, 
   deleteAttendanceServerAction,
+  downloadAttendanceReportServerAction,
 } from '@/actions/hr/attendances.actions';
 import { getAllEmployeesServerAction } from '@/actions/hr/employees.actions';
 import { getAllShiftsServerAction } from '@/actions/hr/shifts.actions';
@@ -47,9 +48,50 @@ export default function AttendancePage() {
     setSearch,
     setPage,
     setPageSize,
+    filters,
+    setFilter,
     firstRowIndex,
     reload,
   } = usePaginatedList<ApiAttendance>(getAttendancesServerAction);
+
+  // ---- Server-side filters (backend) ----
+  const parseDate = (value: unknown): Date | undefined =>
+    typeof value === 'string' && value ? new Date(`${value}T00:00:00`) : undefined;
+
+  const employeeFilterValue =
+    filters.employee === null || filters.employee === undefined ? '' : String(filters.employee);
+
+  const dateFilterValue = typeof filters.date === 'string' ? filters.date : '';
+  const dateFromValue = typeof filters.date_from === 'string' ? filters.date_from : '';
+  const dateToValue = typeof filters.date_to === 'string' ? filters.date_to : '';
+
+  const isPresentFilterValue =
+    filters.is_present === true ? 'true' : filters.is_present === false ? 'false' : '';
+
+  const statusFilterValue =
+    filters.is_present1 === null || filters.is_present1 === undefined ? '' : String(filters.is_present1);
+
+  const sortValue = typeof filters.ordering === 'string' ? filters.ordering : '';
+
+  const hasActiveFilters =
+    !!search ||
+    filters.employee != null ||
+    !!dateFilterValue ||
+    filters.is_present != null ||
+    filters.is_present1 != null ||
+    !!dateFromValue ||
+    !!dateToValue;
+
+  const clearFilters = () => {
+    setSearch('');
+    setFilter('employee', undefined);
+    setFilter('date', undefined);
+    setFilter('is_present', undefined);
+    setFilter('is_present1', undefined);
+    setFilter('date_from', undefined);
+    setFilter('date_to', undefined);
+    setFilter('ordering', undefined);
+  };
 
   // Dropdown options. These must be the *complete* lists: the paginated action
   // would silently cap them at the first 15 records, hiding valid options.
@@ -78,6 +120,12 @@ export default function AttendancePage() {
 
   // DatePicker State
   const [dateObj, setDateObj] = useState<Date | undefined>(undefined);
+
+  // Monthly report state
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [reportYear, setReportYear] = useState<number>(new Date().getFullYear());
+  const [reportMonth, setReportMonth] = useState<number>(new Date().getMonth() + 1);
+  const [isReportSubmitting, setIsReportSubmitting] = useState(false);
 
   // Dropdown options are fetched once and never paginated.
   useEffect(() => {
@@ -160,6 +208,37 @@ export default function AttendancePage() {
     }
   };
 
+  const handleDownloadReport = async () => {
+    setIsReportSubmitting(true);
+    try {
+      const res = await downloadAttendanceReportServerAction(reportYear, reportMonth);
+      if (res.success && res.data) {
+        const binary = atob(res.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const blob = new Blob([bytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename || `attendance_report_${reportYear}_${String(reportMonth).padStart(2, '0')}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setIsReportModalOpen(false);
+        setToast({ type: 'success', message: 'تم إصدار التقرير بنجاح' });
+      } else {
+        setToast({ type: 'error', message: res.error || 'فشل إصدار التقرير' });
+      }
+    } catch (error) {
+      setToast({ type: 'error', message: (error instanceof Error ? error.message : undefined) || 'حدث خطأ أثناء إصدار التقرير' });
+    } finally {
+      setIsReportSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
@@ -234,28 +313,197 @@ export default function AttendancePage() {
           <h1 className="text-2xl font-extrabold tracking-tight">الحضور والانصراف</h1>
           <p className="text-muted-foreground text-sm mt-1">إدارة السجل اليومي للحضور والانصراف للموظفين</p>
         </div>
-        <button 
-          onClick={handleOpenAdd}
-          className="bg-primary text-primary-foreground px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-2 hover:bg-primary/90 transition-colors shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          إضافة سجل
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsReportModalOpen(true)}
+            className="bg-muted text-foreground px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-2 hover:bg-muted/80 transition-colors shadow-sm border border-border"
+          >
+            <ClipboardCheck className="w-4 h-4" />
+            إصدار تقرير شهري
+          </button>
+          <button 
+            onClick={handleOpenAdd}
+            className="bg-primary text-primary-foreground px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-2 hover:bg-primary/90 transition-colors shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            إضافة سجل
+          </button>
+        </div>
       </div>
 
-      {/* Toolbar & Filters */}
-      {/* <div className="bg-card border border-border rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row gap-4 justify-between items-center">
+      {/* Toolbar & Filters (server-side) */}
+      <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-4">
         <div className="relative w-full sm:w-72">
           <Search className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input 
-            type="text" 
-            placeholder="بحث باسم الموظف أو الوردية..." 
+          <input
+            type="text"
+            placeholder="بحث..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full bg-background border border-border rounded-xl pl-4 pr-10 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all"
           />
         </div>
-      </div> */}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7 gap-3">
+          {/* Employee */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">الموظف</label>
+            <select
+              value={employeeFilterValue}
+              onChange={(e) =>
+                setFilter('employee', e.target.value ? Number(e.target.value) : undefined)
+              }
+              className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all appearance-none"
+            >
+              <option value="">الكل</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>{emp.name}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* Date (exact) */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">التاريخ</label>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="w-full justify-start text-right font-normal rounded-xl px-3 py-2 h-auto hover:bg-primary/10 hover:text-primary transition-colors"
+                >
+                  <CalendarIcon className="ml-2 h-4 w-4" />
+                  {dateFilterValue
+                    ? format(new Date(`${dateFilterValue}T00:00:00`), 'yyyy-MM-dd')
+                    : <span className="text-muted-foreground">الكل</span>}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-0 z-[150]" align="start">
+                <Calendar
+                  mode="single"
+                  selected={parseDate(dateFilterValue)}
+                  onSelect={(d) => setFilter('date', d ? format(d, 'yyyy-MM-dd') : undefined)}
+                  locale={ar}
+                />
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* is_present */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">الحضور</label>
+            <select
+              value={isPresentFilterValue}
+              onChange={(e) =>
+                setFilter('is_present', e.target.value === '' ? undefined : e.target.value === 'true')
+              }
+              className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all appearance-none"
+            >
+              <option value="">الكل</option>
+              <option value="true">حاضر</option>
+              <option value="false">غائب</option>
+            </select>
+          </div>
+
+          {/* is_present1 (status) */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">الحالة</label>
+            <select
+              value={statusFilterValue}
+              onChange={(e) =>
+                setFilter('is_present1', e.target.value ? Number(e.target.value) : undefined)
+              }
+              className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all appearance-none"
+            >
+              <option value="">الكل</option>
+              {ATTENDANCE_STATUS.map((status) => (
+                <option key={status.id} value={status.id}>{status.name}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* date_from */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">من تاريخ</label>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="w-full justify-start text-right font-normal rounded-xl px-3 py-2 h-auto hover:bg-primary/10 hover:text-primary transition-colors"
+                >
+                  <CalendarIcon className="ml-2 h-4 w-4" />
+                  {dateFromValue
+                    ? format(new Date(`${dateFromValue}T00:00:00`), 'yyyy-MM-dd')
+                    : <span className="text-muted-foreground">الكل</span>}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-0 z-[150]" align="start">
+                <Calendar
+                  mode="single"
+                  selected={parseDate(dateFromValue)}
+                  onSelect={(d) => setFilter('date_from', d ? format(d, 'yyyy-MM-dd') : undefined)}
+                  locale={ar}
+                />
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* date_to */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">إلى تاريخ</label>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="w-full justify-start text-right font-normal rounded-xl px-3 py-2 h-auto hover:bg-primary/10 hover:text-primary transition-colors"
+                >
+                  <CalendarIcon className="ml-2 h-4 w-4" />
+                  {dateToValue
+                    ? format(new Date(`${dateToValue}T00:00:00`), 'yyyy-MM-dd')
+                    : <span className="text-muted-foreground">الكل</span>}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-0 z-[150]" align="start">
+                <Calendar
+                  mode="single"
+                  selected={parseDate(dateToValue)}
+                  onSelect={(d) => setFilter('date_to', d ? format(d, 'yyyy-MM-dd') : undefined)}
+                  locale={ar}
+                />
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* ordering */}
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground">الترتيب</label>
+            <select
+              value={sortValue}
+              onChange={(e) => setFilter('ordering', e.target.value || undefined)}
+              className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all appearance-none"
+            >
+              <option value="">افتراضي</option>
+              <option value="date">التاريخ (تصاعدي)</option>
+              <option value="-date">التاريخ (تنازلي)</option>
+              <option value="time_in">وقت الحضور (تصاعدي)</option>
+              <option value="-time_in">وقت الحضور (تنازلي)</option>
+              <option value="date,time_in">التاريخ + وقت الحضور (تصاعدي)</option>
+              <option value="-date,-time_in">التاريخ + وقت الحضور (تنازلي)</option>
+            </select>
+          </div>
+        </div>
+
+        {hasActiveFilters && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-sm font-bold text-muted-foreground hover:text-red-500 transition-colors px-3 py-1.5 rounded-lg hover:bg-red-50"
+            >
+              مسح الفلاتر
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Data Table Container */}
       <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden min-h-[300px] relative">
@@ -497,6 +745,66 @@ export default function AttendancePage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Monthly Report Modal */}
+      {isReportModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+          <div className="bg-card w-full max-w-md rounded-2xl shadow-xl overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between p-4 border-b border-border">
+              <h2 className="text-lg font-bold">إصدار تقرير الحضور الشهري</h2>
+              <button
+                onClick={() => setIsReportModalOpen(false)}
+                className="p-2 text-muted-foreground hover:bg-muted rounded-xl transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="space-y-2">
+                <label className="text-sm font-bold text-foreground">السنة</label>
+                <input
+                  type="number"
+                  value={reportYear}
+                  onChange={(e) => setReportYear(Number(e.target.value))}
+                  className="w-full bg-background border border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all"
+                  min={2000}
+                  max={2100}
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-bold text-foreground">الشهر</label>
+                <select
+                  value={reportMonth}
+                  onChange={(e) => setReportMonth(Number(e.target.value))}
+                  className="w-full bg-background border border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all appearance-none"
+                >
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="pt-4 flex gap-3">
+                <button
+                  type="button"
+                  onClick={handleDownloadReport}
+                  disabled={isReportSubmitting}
+                  className="flex-1 bg-primary text-primary-foreground font-bold py-2.5 rounded-xl flex items-center justify-center gap-2 hover:bg-primary/90 transition-colors disabled:opacity-70"
+                >
+                  {isReportSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  {isReportSubmitting ? 'جاري الإصدار...' : 'تنزيل التقرير'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsReportModalOpen(false)}
+                  className="flex-1 bg-muted text-muted-foreground font-bold py-2.5 rounded-xl hover:bg-muted/80 hover:text-foreground transition-colors"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

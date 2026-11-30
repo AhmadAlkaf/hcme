@@ -1,6 +1,6 @@
 'use server';
 
-import { serverFetch, formatApiErrorMessage, serverListFetch } from '@/lib/server-api';
+import { serverFetch, formatApiErrorMessage, serverListFetch, getApiBaseUrl, getAuthToken } from '@/lib/server-api';
 import type { 
   ApiAttendancesResponse,
   ApiSingleAttendanceResponse,
@@ -125,5 +125,62 @@ export async function deleteAttendanceServerAction(
   } catch (error) {
     console.error(`Error in deleteAttendanceServerAction for id ${id}:`, error);
     return { success: false, error: error instanceof Error ? error.message : 'حدث خطأ أثناء الحذف' };
+  }
+}
+
+export async function downloadAttendanceReportServerAction(
+  year: number,
+  month: number
+): Promise<{ success: boolean; data?: string; filename?: string; error?: string }> {
+  try {
+    const baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/hr/reports/attendance/?year=${encodeURIComponent(String(year))}&month=${encodeURIComponent(String(month))}`;
+
+    const token = await getAuthToken();
+    const headers: Record<string, string> = { Accept: '*/*' };
+    if (token) headers['Authorization'] = `Token ${token}`;
+
+    const response = await fetch(url, { method: 'GET', headers });
+
+    if (!response.ok) {
+      let serverErrorMessage = `خطأ في السيرفر (${response.status}): ${response.statusText}`;
+      try {
+        const contentType = response.headers.get('content-type');
+        if (contentType && contentType.includes('application/json')) {
+          const errJson = await response.json();
+          serverErrorMessage = formatApiErrorMessage(errJson);
+        } else {
+          const errText = await response.text();
+          if (errText && errText.length < 300) serverErrorMessage = errText;
+        }
+      } catch {
+        // ignore
+      }
+      return { success: false, error: serverErrorMessage };
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    const base64 = Buffer.from(arrayBuffer).toString('base64');
+
+    let filename = `attendance_report_${year}_${String(month).padStart(2, '0')}.xlsx`;
+    const disposition = response.headers.get('content-disposition');
+    if (disposition) {
+      const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+      if (match && match[1]) {
+        try {
+          filename = decodeURIComponent(match[1]);
+        } catch {
+          filename = match[1];
+        }
+      }
+    }
+
+    return { success: true, data: base64, filename };
+  } catch (error) {
+    console.error('Error in downloadAttendanceReportServerAction:', error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'حدث خطأ أثناء إصدار التقرير',
+    };
   }
 }
